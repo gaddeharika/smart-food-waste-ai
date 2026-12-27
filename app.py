@@ -65,6 +65,7 @@ st.markdown(
 # ---------------- CONFIG ----------------
 DB_FILE = "food_waste.db"
 ADMIN_SECRET_CODE = "ADMIN2026"
+PUBLIC_APP_URL = "https://smart-food-waste-ai-9nv7xxfrheo9jq9w4ukahr.streamlit.app"
 
 MENU_PROFILES = {
     "Standard Veg (Rice, Dal, Curry)": {
@@ -147,6 +148,8 @@ def get_local_ip():
         return "localhost"
 
 def get_app_base_url():
+    if PUBLIC_APP_URL:
+        return PUBLIC_APP_URL.rstrip("/")
     port = st.get_option("server.port") or 8501
     host_ip = get_local_ip()
     return f"http://{host_ip}:{port}"
@@ -382,7 +385,7 @@ def get_user_rsvp(username, meal_date, meal_type):
     )
     row = c.fetchone()
     conn.close()
-    return row  # (attending, served, served_at) or None
+    return row
 
 def mark_rsvp_served(username, meal_date, meal_type):
     conn = sqlite3.connect(DB_FILE)
@@ -403,7 +406,7 @@ def get_planned_menu(meal_date, meal_type):
     )
     row = c.fetchone()
     conn.close()
-    return row  # (menu_name, final_prepared_kg) or None
+    return row
 
 def get_student_name(username):
     conn = sqlite3.connect(DB_FILE)
@@ -718,7 +721,7 @@ def show_student_portal():
                 unsafe_allow_html=True,
             )
             try:
-                st.image(qr_url, caption="Scan QR with phone camera (same Wi-Fi as PC) to view meal details")
+                st.image(qr_url, caption="Scan QR with phone camera (mobile data or Wi-Fi) to view meal details")
             except Exception:
                 st.caption("QR image unavailable offline — open the Scan URL above.")
 
@@ -863,7 +866,12 @@ def show_admin_portal():
 
             staff_notes = st.text_input("Optional Kitchen Notes:")
 
-            if st.button("✅ Confirm & Save Meal Plan to Database", type="primary", use_container_width=True, disabled=(predicted_food_kg == 0)):
+            if st.button(
+                "✅ Confirm & Save Meal Plan to Database",
+                type="primary",
+                use_container_width=True,
+                disabled=(predicted_food_kg == 0),
+            ):
                 save_plan(
                     selected_date,
                     meal_type,
@@ -874,173 +882,107 @@ def show_admin_portal():
                     previous_wastage,
                     staff_notes,
                 )
-                st.success(f"Saved! Prepare **{adjusted_food} kg** for **{expected_students} student(s)** ({meal_type}, {selected_date}).")
-
-            sheet_text = (
-                f"SMART FOOD MANAGER - KITCHEN PREPARATION SHEET\n"
-                f"Date: {selected_date} | Session: {meal_type}\n"
-                f"Menu: {menu_type} | Day Type: {weather_event}\n"
-                f"AI Expected Students: {expected_students} (Live RSVPs: {live_rsvp})\n"
-                f"AI Predicted: {predicted_food_kg} kg | Final Approved: {adjusted_food} kg\n"
-                f"Target Wastage Limit: Below {target_wastage_kg} kg\n"
-                f"Notes: {staff_notes or 'None'}\n"
-            )
-            st.download_button(
-                "🖨️ Download Kitchen Sheet (.txt)",
-                data=sheet_text,
-                file_name=f"kitchen_plan_{selected_date}_{meal_type}.txt",
-                mime="text/plain",
-            )
+                st.success("Meal plan saved to database!")
+                st.rerun()
 
         with right_col:
-            st.subheader("Wastage Comparison")
-            comp_df = pd.DataFrame(
-                {
-                    "Category": ["Past Avg Wastage", "Today's Target Limit"],
-                    "Quantity (kg)": [previous_wastage, target_wastage_kg],
-                }
-            )
-            st.bar_chart(comp_df, x="Category", y="Quantity (kg)", color="#2d6a4f")
-            if previous_wastage >= 8.0:
+            st.subheader("Smart Alerts")
+            if expected_students == 0:
                 st.markdown(
-                    f"""
-                    <div class="alert-box">
-                        <strong>♻️ Surplus Redistribution Alert:</strong> Past average wastage was <b>{previous_wastage} kg</b>.
-                        If leftover food exceeds <b>5 kg</b> today, notify local NGO/food-bank partners.
-                    </div>
-                    """,
+                    '<div class="alert-box">No student RSVPs recorded yet for this session.</div>',
                     unsafe_allow_html=True,
                 )
+            elif previous_wastage > target_wastage_kg * 1.5:
+                st.markdown(
+                    f'<div class="alert-box">Historical wastage ({previous_wastage} kg) is above target ({target_wastage_kg} kg). Consider tightening buffer.</div>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.success("Preparation buffer looks aligned with live RSVPs.")
 
     with tab_bookings:
-        st.subheader(f"Student Meal Bookings — {meal_type} ({selected_date})")
-        df_rsvp = load_rsvp_list(selected_date, meal_type)
-
-        if df_rsvp.empty:
-            st.info("No students have booked/responded for this meal yet.")
+        st.subheader(f"Student RSVPs — {meal_type} ({selected_date})")
+        rsvp_df = load_rsvp_list(selected_date, meal_type)
+        if rsvp_df.empty:
+            st.info("No RSVPs submitted for this date and meal yet.")
         else:
-            yes_count = (df_rsvp["Status"] == "Yes").sum()
-            no_count = (df_rsvp["Status"] == "No").sum()
-
-            b1, b2, b3 = st.columns(3)
-            b1.metric("Confirmed (Yes)", f"{yes_count}")
-            b2.metric("Skipped (No)", f"{no_count}")
-            b3.metric("Total Responses", f"{len(df_rsvp)}")
-
-            st.dataframe(df_rsvp, use_container_width=True, hide_index=True)
+            st.dataframe(rsvp_df, use_container_width=True, hide_index=True)
 
     with tab2:
-        st.subheader("Post-Meal Feedback Loop (Log Actual Consumption)")
+        st.subheader("Log Actual Consumption & Leftover Wastage")
         df_plans = load_plans()
         if df_plans.empty:
-            st.warning("No saved meal plans yet. Confirm a plan in the **Live AI Prediction** tab first.")
+            st.info("No saved meal plans available.")
         else:
             options = {
-                f"ID #{row['id']} | {row['meal_date']} ({row['meal_type']}) - {row['menu_name']} [{row['final_prepared_kg']} kg]": row["id"]
+                f"#{row['id']} | {row['meal_date']} | {row['meal_type']} | {row['menu_name']}": int(row["id"])
                 for _, row in df_plans.iterrows()
             }
-            chosen_label = st.selectbox("Select Meal Plan to Update", list(options.keys()))
-            chosen_id = options[chosen_label]
-            selected_row = df_plans[df_plans["id"] == chosen_id].iloc[0]
+            selected_label = st.selectbox("Select Saved Meal Plan", list(options.keys()))
+            plan_id = options[selected_label]
+            plan_row = df_plans[df_plans["id"] == plan_id].iloc[0]
 
-            col_a, col_b = st.columns(2)
-            with col_a:
-                actual_consumed = st.number_input(
-                    "Actual Food Consumed (kg)",
-                    min_value=0.0,
-                    max_value=float(selected_row["final_prepared_kg"]) + 50.0,
-                    value=float(selected_row["final_prepared_kg"] * 0.92),
-                    step=0.1,
-                )
-            with col_b:
-                actual_wastage = round(max(float(selected_row["final_prepared_kg"]) - actual_consumed, 0.0), 2)
-                st.metric("Calculated Leftover / Wastage", f"{actual_wastage} kg")
-
-            default_reason_idx = (
-                WASTE_REASONS.index(selected_row["waste_reason"])
-                if pd.notna(selected_row["waste_reason"]) and selected_row["waste_reason"] in WASTE_REASONS
+            actual_consumed = st.number_input(
+                "Actual Consumed (kg)",
+                min_value=0.0,
+                value=float(plan_row["actual_consumed_kg"] or 0.0),
+                step=0.5,
+            )
+            actual_wastage = st.number_input(
+                "Actual Wastage (kg)",
+                min_value=0.0,
+                value=float(plan_row["actual_wastage_kg"] or 0.0),
+                step=0.5,
+            )
+            reason_default_idx = (
+                WASTE_REASONS.index(plan_row["waste_reason"])
+                if plan_row["waste_reason"] in WASTE_REASONS
                 else 0
             )
-            waste_reason = st.selectbox("Primary Reason for Waste (Design Thinking Root Cause)", WASTE_REASONS, index=default_reason_idx)
+            waste_reason = st.selectbox("Primary Reason", WASTE_REASONS, index=reason_default_idx)
 
-            if st.button("💾 Save Actual Usage Data", type="primary"):
-                update_actuals(int(chosen_id), actual_consumed, actual_wastage, waste_reason)
-                st.success(f"Updated Plan #{chosen_id}: Consumed **{actual_consumed} kg**, Wastage **{actual_wastage} kg** ({waste_reason}).")
+            if st.button("Update Actuals", type="primary"):
+                update_actuals(plan_id, actual_consumed, actual_wastage, waste_reason)
+                st.success("Actual usage updated!")
+                st.rerun()
 
     with tab3:
-        st.subheader("Waste Reduction & Sustainability Analytics")
-        df_hist = load_plans()
-        if df_hist.empty:
-            st.info("No records available yet.")
+        st.subheader("Waste & Impact Analytics")
+        df_plans = load_plans()
+        if df_plans.empty:
+            st.info("No analytics data yet.")
         else:
-            total_saved_est = round(
-                (df_hist["prev_wastage_kg"].fillna(0) - df_hist["actual_wastage_kg"].fillna(df_hist["final_prepared_kg"] * 0.05)).clip(lower=0).sum(),
-                1,
-            )
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Total Plans Logged", len(df_hist))
-            m2.metric("Est. Cumulative Food Saved", f"{total_saved_est} kg")
-            m3.metric("Est. Total Cost Saved", f"₹ {int(total_saved_est * 120):,}")
-
-            st.markdown("#### Prepared vs. AI Predicted (kg)")
-            st.bar_chart(df_hist.head(12), x="meal_date", y=["ai_predicted_kg", "final_prepared_kg"])
-
-            waste_by_menu = (
-                df_hist.dropna(subset=["actual_wastage_kg"])
-                .groupby("menu_name", as_index=False)["actual_wastage_kg"]
-                .mean()
-            )
-            if not waste_by_menu.empty:
-                st.markdown("#### Average Actual Wastage by Menu (kg)")
-                st.bar_chart(waste_by_menu, x="menu_name", y="actual_wastage_kg")
-
-            reason_counts = (
-                df_hist.dropna(subset=["waste_reason"])
-                .groupby("waste_reason", as_index=False)["id"]
-                .count()
-                .rename(columns={"id": "Occurrences"})
-            )
-            if not reason_counts.empty:
-                st.markdown("#### Root Causes of Food Waste")
-                st.dataframe(reason_counts, use_container_width=True, hide_index=True)
+            chart_df = df_plans.sort_values("id")[["meal_date", "ai_predicted_kg", "final_prepared_kg", "actual_wastage_kg"]].set_index("meal_date")
+            st.line_chart(chart_df)
 
     with tab4:
-        st.subheader("Student Menu Ratings & Comments")
+        st.subheader("Student Feedback")
         df_fb = load_feedback()
         if df_fb.empty:
-            st.info("No student feedback submitted yet.")
+            st.info("No feedback submitted yet.")
         else:
-            st.metric("Average Student Rating", f"{round(df_fb['rating'].mean(), 2)} / 5.0 ⭐")
             st.dataframe(df_fb, use_container_width=True, hide_index=True)
 
     with tab5:
-        st.subheader("Saved Meal Plans (SQLite Database)")
-        df_all = load_plans()
-        if df_all.empty:
-            st.info("No saved plans yet.")
-        else:
-            filter_meal = st.multiselect(
-                "Filter by Meal Session:",
-                options=["Breakfast", "Lunch", "Dinner"],
-                default=["Breakfast", "Lunch", "Dinner"],
-            )
-            filtered_df = df_all[df_all["meal_type"].isin(filter_meal)]
-            st.dataframe(filtered_df, use_container_width=True, hide_index=True)
-            csv = filtered_df.to_csv(index=False).encode("utf-8")
+        st.subheader("Saved Meal Plans & CSV Export")
+        df_plans = load_plans()
+        st.dataframe(df_plans, use_container_width=True, hide_index=True)
+        if not df_plans.empty:
+            csv_data = df_plans.to_csv(index=False).encode("utf-8")
             st.download_button(
-                "⬇️ Download Filtered Report as CSV",
-                data=csv,
-                file_name="food_waste_report.csv",
+                "Download Meal Plans CSV",
+                data=csv_data,
+                file_name=f"meal_plans_{date.today()}.csv",
                 mime="text/csv",
             )
 
-# ---------------- ROUTER ----------------
-qr_pass = st.query_params.get("pass")
-if qr_pass:
-    show_qr_pass_view(qr_pass)
+# ---------------- MAIN ENTRY ----------------
+pass_param = st.query_params.get("pass")
+if pass_param:
+    show_qr_pass_view(pass_param)
 elif st.session_state.user is None:
     show_login_page()
-elif st.session_state.user["role"] == "student":
-    show_student_portal()
-else:
+elif st.session_state.user["role"] == "admin":
     show_admin_portal()
+else:
+    show_student_portal()
