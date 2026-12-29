@@ -4,12 +4,19 @@ import sqlite3
 import hashlib
 import socket
 import urllib.parse
+import io
 from datetime import date, datetime, time, timedelta
 from sklearn.linear_model import LinearRegression
 
+try:
+    import qrcode
+    HAS_QRCODE = True
+except ImportError:
+    HAS_QRCODE = False
+
 # ---------------- PAGE CONFIG ----------------
 st.set_page_config(
-    page_title="Smart Food Waste Management | AI Suite",
+    page_title="CanteenIQ | Smart Campus Dining",
     page_icon="🍽️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -43,6 +50,13 @@ st.markdown(
         border-radius: 10px;
         border-left: 5px solid #2d6a4f;
     }
+    .explorer-card {
+        background-color: #f8faf9;
+        border: 1px solid #d8e5dd;
+        border-radius: 12px;
+        padding: 1.2rem 1.4rem;
+        margin-bottom: 0.9rem;
+    }
     .alert-box {
         background-color: #fff3cd;
         border-left: 5px solid #ffc107;
@@ -50,93 +64,177 @@ st.markdown(
         border-radius: 6px;
         color: #664d03;
     }
-    .token-card {
-        background: #f0fdf4;
-        border: 2px dashed #2d6a4f;
-        border-radius: 12px;
-        padding: 1rem 1.2rem;
-        margin-top: 0.8rem;
-    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 # ---------------- CONFIG ----------------
+APP_NAME = "CanteenIQ"
+APP_TAGLINE = "Smart Campus Dining, Spot Registration & Food Waste Control"
 DB_FILE = "food_waste.db"
 ADMIN_SECRET_CODE = "ADMIN2026"
 PUBLIC_APP_URL = "https://smart-food-waste-ai-9nv7xxfrheo9jq9w4ukahr.streamlit.app"
 
-MENU_PROFILES = {
-    "Standard Veg (Rice, Dal, Curry)": {
-        "per_student_kg": 0.21,
-        "split": {"Rice": 0.50, "Dal / Sambar": 0.25, "Curry": 0.25},
-        "popularity": 4.2,
-    },
-    "Special Meal / Biryani": {
-        "per_student_kg": 0.25,
-        "split": {"Biryani / Flavored Rice": 0.70, "Raita / Salan": 0.30},
-        "popularity": 4.8,
-    },
-    "North Indian (Chapati, Curry, Rice)": {
-        "per_student_kg": 0.20,
-        "split": {"Chapati Dough": 0.40, "Curry": 0.35, "Rice": 0.25},
-        "popularity": 4.0,
-    },
-    "Light Meal / Tiffin": {
-        "per_student_kg": 0.16,
-        "split": {"Main Tiffin": 0.65, "Chutney / Sambar": 0.35},
-        "popularity": 3.8,
-    },
-}
+DEPARTMENTS = [
+    "CSE",
+    "CSE (AI & ML)",
+    "CSM / Data Science",
+    "ECE",
+    "EEE",
+    "Mechanical",
+    "Civil",
+    "IT",
+    "Other",
+]
 
-RAW_RATIOS = {
-    "Standard Veg (Rice, Dal, Curry)": {
-        "Raw Rice": 0.19,
-        "Toor Dal": 0.06,
-        "Vegetables": 0.18,
-        "Cooking Oil": 0.02,
-    },
-    "Special Meal / Biryani": {
-        "Basmati Rice": 0.24,
-        "Vegetables / Protein": 0.22,
-        "Ghee / Oil": 0.04,
-        "Curd / Spices": 0.08,
-    },
-    "North Indian (Chapati, Curry, Rice)": {
-        "Wheat Flour (Atta)": 0.18,
-        "Raw Rice": 0.10,
-        "Vegetables": 0.16,
-        "Cooking Oil": 0.03,
-    },
-    "Light Meal / Tiffin": {
-        "Tiffin Batter / Flour": 0.30,
-        "Chutney / Dal Base": 0.12,
-        "Oil": 0.02,
-    },
+# ---------------- 100 MENU ITEMS CATALOG ----------------
+RAW_MENU_ITEMS = [
+    # Breakfast / Tiffins (20)
+    ("Idli (3 pcs) with Sambar & Chutney", "Breakfast", 0.16),
+    ("Masala Dosa", "Breakfast", 0.20),
+    ("Plain Dosa", "Breakfast", 0.16),
+    ("Ghee Karam Dosa", "Breakfast", 0.21),
+    ("Rava Dosa", "Breakfast", 0.19),
+    ("Set Dosa (3 pcs)", "Breakfast", 0.20),
+    ("Onion Uttapam", "Breakfast", 0.21),
+    ("Medu Vada (2 pcs)", "Breakfast", 0.15),
+    ("Sambar Vada", "Breakfast", 0.18),
+    ("Pongal (Ven Pongal)", "Breakfast", 0.20),
+    ("Upma", "Breakfast", 0.17),
+    ("Poha / Avalakki", "Breakfast", 0.16),
+    ("Poori Bhaji (3 pcs)", "Breakfast", 0.22),
+    ("Chole Bhature", "Breakfast", 0.26),
+    ("Aloo Paratha with Curd", "Breakfast", 0.24),
+    ("Paneer Paratha", "Breakfast", 0.25),
+    ("Bread Omelette", "Breakfast", 0.18),
+    ("Egg Bhurji with Pav", "Breakfast", 0.22),
+    ("Pesarettu Upma", "Breakfast", 0.21),
+    ("Dibba Roti", "Breakfast", 0.19),
+    # Lunch Meals & Rice Bowls (25)
+    ("Standard Veg (Rice, Dal, Curry)", "Lunch", 0.24),
+    ("Andhra Meals (Full Thali)", "Lunch", 0.32),
+    ("North Indian (Chapati, Curry, Rice)", "Lunch", 0.25),
+    ("Special Meal / Biryani", "Lunch", 0.28),
+    ("Veg Dum Biryani", "Lunch", 0.28),
+    ("Chicken Dum Biryani", "Lunch", 0.32),
+    ("Egg Biryani", "Lunch", 0.29),
+    ("Paneer Biryani", "Lunch", 0.29),
+    ("Mushroom Biryani", "Lunch", 0.28),
+    ("Curd Rice with Pickle", "Lunch", 0.22),
+    ("Lemon Rice", "Lunch", 0.21),
+    ("Tomato Rice", "Lunch", 0.21),
+    ("Tamarind Rice (Pulihora)", "Lunch", 0.21),
+    ("Jeera Rice & Dal Tadka", "Lunch", 0.24),
+    ("Rajma Chawal", "Lunch", 0.26),
+    ("Chole Chawal", "Lunch", 0.26),
+    ("Dal Khichdi", "Lunch", 0.22),
+    ("Sambar Rice", "Lunch", 0.24),
+    ("Gongura Rice", "Lunch", 0.23),
+    ("Veg Fried Rice", "Lunch", 0.24),
+    ("Egg Fried Rice", "Lunch", 0.25),
+    ("Chicken Fried Rice", "Lunch", 0.27),
+    ("Schezwan Veg Noodles", "Lunch", 0.24),
+    ("Hakka Noodles", "Lunch", 0.23),
+    ("Mini Meals Combo", "Lunch", 0.23),
+    # Dinner & Rotis (15)
+    ("Phulka (4 pcs) & Dal Fry", "Dinner", 0.22),
+    ("Butter Roti & Paneer Butter Masala", "Dinner", 0.26),
+    ("Chapati & Mix Veg Curry", "Dinner", 0.22),
+    ("Soft Idli & Chutney Dinner", "Dinner", 0.17),
+    ("Dosa & Sambar Dinner", "Dinner", 0.19),
+    ("Ghee Rice & Dal", "Dinner", 0.24),
+    ("Veg Pulao & Raita", "Dinner", 0.25),
+    ("Chicken Curry & Rice", "Dinner", 0.28),
+    ("Egg Curry & Chapati", "Dinner", 0.25),
+    ("Kadai Paneer & Naan", "Dinner", 0.27),
+    ("Palak Paneer & Roti", "Dinner", 0.25),
+    ("Aloo Gobi & Chapati", "Dinner", 0.22),
+    ("Veg Kurma & Parotta", "Dinner", 0.25),
+    ("Malabar Parotta & Salna", "Dinner", 0.24),
+    ("Light Soup & Toast Combo", "Dinner", 0.16),
+    # Snacks & Street Food (20)
+    ("Samosa (2 pcs)", "Snacks", 0.14),
+    ("Mirchi Bajji (3 pcs)", "Snacks", 0.15),
+    ("Punugulu", "Snacks", 0.14),
+    ("Veg Puff", "Snacks", 0.13),
+    ("Egg Puff", "Snacks", 0.15),
+    ("Chicken Puff", "Snacks", 0.16),
+    ("Aloo Bonda (2 pcs)", "Snacks", 0.15),
+    ("Onion Pakoda", "Snacks", 0.14),
+    ("Paneer Pakoda", "Snacks", 0.16),
+    ("Veg Cutlet (2 pcs)", "Snacks", 0.14),
+    ("French Fries", "Snacks", 0.13),
+    ("Cheese Sandwich", "Snacks", 0.15),
+    ("Veg Grilled Sandwich", "Snacks", 0.16),
+    ("Corn Chaat", "Snacks", 0.12),
+    ("Masala Peanuts", "Snacks", 0.10),
+    ("Kachori (2 pcs)", "Snacks", 0.14),
+    ("Dhokla Plate", "Snacks", 0.14),
+    ("Spring Roll (2 pcs)", "Snacks", 0.15),
+    ("Peri Peri Fries", "Snacks", 0.14),
+    ("Bhel Puri", "Snacks", 0.13),
+    # Beverages & Desserts (20)
+    ("Filter Coffee", "Beverages", 0.12),
+    ("Masala Chai", "Beverages", 0.12),
+    ("Ginger Tea", "Beverages", 0.12),
+    ("Black Coffee", "Beverages", 0.11),
+    ("Cold Coffee", "Beverages", 0.20),
+    ("Badam Milk", "Beverages", 0.19),
+    ("Rose Milk", "Beverages", 0.19),
+    ("Sweet Lassi", "Beverages", 0.20),
+    ("Buttermilk (Majjiga)", "Beverages", 0.18),
+    ("Fresh Lime Soda", "Beverages", 0.18),
+    ("Mango Milkshake", "Beverages", 0.22),
+    ("Chocolate Milkshake", "Beverages", 0.22),
+    ("Banana Smoothie", "Beverages", 0.21),
+    ("Watermelon Juice", "Beverages", 0.20),
+    ("Orange Juice", "Beverages", 0.20),
+    ("Gulab Jamun (2 pcs)", "Desserts", 0.12),
+    ("Double Ka Meetha", "Desserts", 0.14),
+    ("Semolina Kesari", "Desserts", 0.13),
+    ("Fruit Custard", "Desserts", 0.14),
+    ("Ice Cream Cup", "Desserts", 0.11),
+]
+
+MENU_PROFILES = {
+    name: {
+        "category": cat,
+        "per_student_kg": kg,
+        "split": {"Main Portion": 0.70, "Accompaniment": 0.30},
+        "popularity": 4.2,
+    }
+    for name, cat, kg in RAW_MENU_ITEMS
 }
 
 MEAL_MULTIPLIER = {
     "Breakfast": 0.80,
     "Lunch": 1.00,
     "Dinner": 0.90,
+    "Snacks": 0.65,
+    "Beverages": 0.55,
+    "Desserts": 0.50,
 }
 
 CUTOFF_TIMES = {
     "Breakfast": time(21, 0),
     "Lunch": time(9, 30),
     "Dinner": time(16, 30),
+    "Snacks": time(15, 30),
+    "Beverages": time(17, 0),
+    "Desserts": time(19, 30),
 }
 
 WASTE_REASONS = [
     "Accurate Estimation (Minimal Leftover)",
-    "Sudden Student Absence / Exam Prep",
+    "Sudden Student Absence / Emergency",
+    "High Spot Walk-Ins Adjusted",
     "Over-Prepared Buffer",
     "Taste / Portion Feedback",
     "Weather / Rainy Day Drop",
 ]
 
-# ---------------- NETWORK HELPER ----------------
+# ---------------- NETWORK & QR HELPERS ----------------
 def get_local_ip():
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -154,6 +252,50 @@ def get_app_base_url():
     host_ip = get_local_ip()
     return f"http://{host_ip}:{port}"
 
+def build_qr_url(token: str) -> str:
+    encoded = urllib.parse.quote(str(token).strip(), safe="")
+    base_url = get_app_base_url()
+    return f"{base_url}/?pass={encoded}"
+
+def get_qr_image_url(data: str) -> str:
+    encoded = urllib.parse.quote(str(data).strip(), safe="")
+    return f"https://api.qrserver.com/v1/create-qr-code/?size=240x240&data={encoded}"
+
+def make_qr_png_bytes(data: str):
+    if not HAS_QRCODE:
+        return None
+    try:
+        qr = qrcode.QRCode(version=1, box_size=8, border=2)
+        qr.add_data(data)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="#1b4332", back_color="white")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:
+        return None
+
+def render_qr_pass_card(user, r_date, r_meal, menu_name, scan_url, booking_type="Pre-Booked"):
+    qr_bytes = make_qr_png_bytes(scan_url)
+    qr_img = get_qr_image_url(scan_url)
+    badge = "⚡ Spot Registration" if booking_type == "Spot Registration" else "📅 Pre-Booking"
+
+    with st.container(border=True):
+        st.markdown("### 🎟️ DIGITAL MEAL PASS")
+        st.info(f"**Pass Type:** {badge}")
+        st.write(f"**Student:** {user['full_name']} ({user.get('dept', 'N/A')})")
+        st.write(f"**Phone:** {user.get('phone', user['username'])}")
+        st.write(f"**Meal:** {r_meal} • **Date:** {r_date}")
+        st.caption(f"Menu: {menu_name}")
+
+        if qr_bytes:
+            st.image(qr_bytes, width=220)
+        else:
+            st.image(qr_img, width=220)
+
+        st.code(scan_url, language=None)
+        st.link_button("Open / Verify Pass", scan_url, use_container_width=True)
+
 # ---------------- DATABASE & AUTH ----------------
 def hash_password(password: str) -> str:
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
@@ -164,11 +306,11 @@ def seed_demo_data(c):
         today = date.today()
         demo_plans = [
             (-6, "Lunch", "Standard Veg (Rice, Dal, Curry)", 240, 52.0, 55.0, 11.5, 45.2, 9.8, "Over-Prepared Buffer", "Baseline week start"),
-            (-5, "Dinner", "North Indian (Chapati, Curry, Rice)", 210, 39.0, 42.0, 9.8, 34.4, 7.6, "Sudden Student Absence / Exam Prep", "Midterm prep"),
-            (-4, "Breakfast", "Light Meal / Tiffin", 190, 25.0, 26.5, 7.6, 22.1, 4.4, "Accurate Estimation (Minimal Leftover)", "Smooth service"),
+            (-5, "Dinner", "North Indian (Chapati, Curry, Rice)", 210, 39.0, 42.0, 9.8, 34.4, 7.6, "Sudden Student Absence / Emergency", "Midterm prep"),
+            (-4, "Breakfast", "Idli (3 pcs) with Sambar & Chutney", 190, 25.0, 26.5, 7.6, 22.1, 4.4, "Accurate Estimation (Minimal Leftover)", "Smooth service"),
             (-3, "Lunch", "Special Meal / Biryani", 260, 64.0, 65.0, 6.2, 61.5, 3.5, "Accurate Estimation (Minimal Leftover)", "High demand"),
             (-2, "Dinner", "Standard Veg (Rice, Dal, Curry)", 220, 42.0, 43.0, 4.4, 39.8, 3.2, "Accurate Estimation (Minimal Leftover)", "RSVP aligned"),
-            (-1, "Breakfast", "Light Meal / Tiffin", 175, 22.5, 23.0, 3.5, 20.4, 2.6, "Weather / Rainy Day Drop", "Light rain"),
+            (-1, "Breakfast", "Masala Dosa", 175, 22.5, 23.0, 3.5, 20.4, 2.6, "Weather / Rainy Day Drop", "Light rain"),
         ]
         for offset, m_type, menu, students, ai_kg, final_kg, prev_w, cons_kg, act_w, reason, notes in demo_plans:
             d_str = str(today + timedelta(days=offset))
@@ -190,9 +332,9 @@ def seed_demo_data(c):
     if fb_count == 0:
         today = date.today()
         demo_fb = [
-            ("student", str(today - timedelta(days=3)), "Special Meal / Biryani", 5, "Great portion and taste!"),
-            ("student", str(today - timedelta(days=2)), "Standard Veg (Rice, Dal, Curry)", 4, "Dal was good, slightly less salt needed."),
-            ("student", str(today - timedelta(days=1)), "Light Meal / Tiffin", 4, "Hot chutney made a big difference."),
+            ("9876543210", str(today - timedelta(days=3)), "Special Meal / Biryani", 5, "Great portion and taste!"),
+            ("9876543210", str(today - timedelta(days=2)), "Standard Veg (Rice, Dal, Curry)", 4, "Dal was good, slightly less salt needed."),
+            ("9876543210", str(today - timedelta(days=1)), "Masala Dosa", 4, "Crispy dosa and good chutney."),
         ]
         for u, d_str, menu, rating, comment in demo_fb:
             c.execute(
@@ -214,17 +356,27 @@ def init_db():
             username TEXT UNIQUE,
             password_hash TEXT,
             full_name TEXT,
-            role TEXT
+            role TEXT,
+            phone TEXT DEFAULT '',
+            dept TEXT DEFAULT ''
         )
         """
     )
+    user_cols = [row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()]
+    for col, col_type in [("phone", "TEXT DEFAULT ''"), ("dept", "TEXT DEFAULT ''")]:
+        if col not in user_cols:
+            c.execute(f"ALTER TABLE users ADD COLUMN {col} {col_type}")
+
     default_users = [
-        ("admin", hash_password("admin123"), "Canteen Admin", "admin"),
-        ("student", hash_password("student123"), "Demo Student", "student"),
+        ("admin", hash_password("admin123"), "Canteen Admin", "admin", "9000000000", "Administration"),
+        ("9876543210", hash_password("student123"), "Demo Student", "student", "9876543210", "CSE (AI & ML)"),
     ]
     for u in default_users:
         c.execute(
-            "INSERT OR IGNORE INTO users (username, password_hash, full_name, role) VALUES (?, ?, ?, ?)",
+            """
+            INSERT OR IGNORE INTO users (username, password_hash, full_name, role, phone, dept)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
             u,
         )
 
@@ -247,15 +399,6 @@ def init_db():
         )
         """
     )
-    existing_cols = [row[1] for row in c.execute("PRAGMA table_info(meal_plans)").fetchall()]
-    for col, col_type in [
-        ("actual_consumed_kg", "REAL"),
-        ("actual_wastage_kg", "REAL"),
-        ("waste_reason", "TEXT"),
-        ("staff_notes", "TEXT"),
-    ]:
-        if col not in existing_cols:
-            c.execute(f"ALTER TABLE meal_plans ADD COLUMN {col} {col_type}")
 
     c.execute(
         """
@@ -267,15 +410,23 @@ def init_db():
             attending TEXT,
             served INTEGER DEFAULT 0,
             served_at TEXT,
+            booking_type TEXT DEFAULT 'Pre-Booked',
+            attendance_note TEXT DEFAULT '',
+            menu_name TEXT DEFAULT 'Standard Veg (Rice, Dal, Curry)',
             UNIQUE(username, meal_date, meal_type)
         )
         """
     )
     rsvp_cols = [row[1] for row in c.execute("PRAGMA table_info(student_rsvps)").fetchall()]
-    if "served" not in rsvp_cols:
-        c.execute("ALTER TABLE student_rsvps ADD COLUMN served INTEGER DEFAULT 0")
-    if "served_at" not in rsvp_cols:
-        c.execute("ALTER TABLE student_rsvps ADD COLUMN served_at TEXT")
+    for col, col_type in [
+        ("served", "INTEGER DEFAULT 0"),
+        ("served_at", "TEXT"),
+        ("booking_type", "TEXT DEFAULT 'Pre-Booked'"),
+        ("attendance_note", "TEXT DEFAULT ''"),
+        ("menu_name", "TEXT DEFAULT 'Standard Veg (Rice, Dal, Curry)'"),
+    ]:
+        if col not in rsvp_cols:
+            c.execute(f"ALTER TABLE student_rsvps ADD COLUMN {col} {col_type}")
 
     c.execute(
         """
@@ -295,29 +446,41 @@ def init_db():
     conn.commit()
     conn.close()
 
-def authenticate(username, password, role):
+def authenticate(identifier, password, role):
+    clean_id = identifier.strip()
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute(
-        "SELECT username, full_name, role FROM users WHERE username=? AND password_hash=? AND role=?",
-        (username.strip(), hash_password(password), role),
+        """
+        SELECT username, full_name, role, COALESCE(phone, ''), COALESCE(dept, '')
+        FROM users
+        WHERE (username=? OR phone=?) AND password_hash=? AND role=?
+        """,
+        (clean_id, clean_id, hash_password(password), role),
     )
     user = c.fetchone()
     conn.close()
     return user
 
-def register_user(username, password, full_name, role="student"):
+def register_user(password, full_name, phone, dept, role="student", admin_username=None):
+    clean_phone = phone.strip()
+    user_id = admin_username.strip() if (role == "admin" and admin_username) else clean_phone
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     try:
         c.execute(
-            "INSERT INTO users (username, password_hash, full_name, role) VALUES (?, ?, ?, ?)",
-            (username.strip(), hash_password(password), full_name.strip(), role),
+            """
+            INSERT INTO users (username, password_hash, full_name, role, phone, dept)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, hash_password(password), full_name.strip(), role, clean_phone, dept.strip()),
         )
         conn.commit()
-        return True, f"{role.capitalize()} account created! You can now log in."
+        if role == "student":
+            return True, f"Student account created! Login using your Phone Number ({clean_phone}) and password."
+        return True, "Admin account created! You can now log in."
     except sqlite3.IntegrityError:
-        return False, "That username already exists. Try another one."
+        return False, "An account with this Phone Number / ID already exists."
     finally:
         conn.close()
 
@@ -326,7 +489,7 @@ def save_plan(meal_date, meal_type, menu_name, students, ai_kg, final_kg, prev_w
     c = conn.cursor()
     c.execute(
         """
-        INSERT INTO meal_plans 
+        INSERT INTO meal_plans
         (meal_date, meal_type, menu_name, expected_students, ai_predicted_kg, final_prepared_kg, prev_wastage_kg, staff_notes, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
@@ -361,18 +524,71 @@ def load_plans():
     conn.close()
     return df
 
-def save_rsvp(username, meal_date, meal_type, attending):
+def compute_total_food_saved(df_hist: pd.DataFrame) -> float:
+    if df_hist.empty:
+        return 0.0
+    baseline_waste = df_hist["prev_wastage_kg"].fillna(df_hist["final_prepared_kg"].fillna(0) * 0.15)
+    actual_waste = df_hist["actual_wastage_kg"].fillna(baseline_waste)
+    saved = (baseline_waste - actual_waste).clip(lower=0).sum()
+    return round(float(saved), 1)
+
+def save_rsvp(username, meal_date, meal_type, attending, booking_type="Pre-Booked", attendance_note="", menu_name="Standard Veg (Rice, Dal, Curry)"):
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute(
         """
-        INSERT INTO student_rsvps (username, meal_date, meal_type, attending, served, served_at)
-        VALUES (?, ?, ?, ?, 0, NULL)
+        INSERT INTO student_rsvps (username, meal_date, meal_type, attending, served, served_at, booking_type, attendance_note, menu_name)
+        VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?)
         ON CONFLICT(username, meal_date, meal_type)
-        DO UPDATE SET attending=excluded.attending
+        DO UPDATE SET attending=excluded.attending, booking_type=excluded.booking_type, attendance_note=excluded.attendance_note, menu_name=excluded.menu_name
         """,
-        (username, str(meal_date), meal_type, attending),
+        (username, str(meal_date), meal_type, attending, booking_type, attendance_note, menu_name),
     )
+    conn.commit()
+    conn.close()
+
+def add_spot_registration(student_name, phone, dept, meal_date, meal_type, note="Walk-in Spot Entry", menu_name="Standard Veg (Rice, Dal, Curry)"):
+    clean_phone = phone.strip()
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute(
+        """
+        INSERT OR IGNORE INTO users (username, password_hash, full_name, role, phone, dept)
+        VALUES (?, ?, ?, 'student', ?, ?)
+        """,
+        (clean_phone, hash_password("spot123"), student_name.strip(), clean_phone, dept.strip()),
+    )
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    c.execute(
+        """
+        INSERT INTO student_rsvps (username, meal_date, meal_type, attending, served, served_at, booking_type, attendance_note, menu_name)
+        VALUES (?, ?, ?, 'Yes', 0, NULL, 'Spot Registration', ?, ?)
+        ON CONFLICT(username, meal_date, meal_type)
+        DO UPDATE SET attending='Yes', booking_type='Spot Registration', attendance_note=?, menu_name=?
+        """,
+        (clean_phone, str(meal_date), meal_type, note, menu_name, note, menu_name),
+    )
+    conn.commit()
+    conn.close()
+
+def update_rsvp_status_admin(username, meal_date, meal_type, new_status, note=""):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    if new_status == "Served":
+        c.execute(
+            "UPDATE student_rsvps SET attending='Yes', served=1, served_at=?, attendance_note=? WHERE username=? AND meal_date=? AND meal_type=?",
+            (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), note, username, str(meal_date), meal_type),
+        )
+    elif new_status == "No-Show (Emergency)":
+        c.execute(
+            "UPDATE student_rsvps SET attending='No-Show', served=0, attendance_note=? WHERE username=? AND meal_date=? AND meal_type=?",
+            (note or "Emergency absence", username, str(meal_date), meal_type),
+        )
+    else:
+        c.execute(
+            "UPDATE student_rsvps SET attending='Yes', served=0, attendance_note=? WHERE username=? AND meal_date=? AND meal_type=?",
+            (note, username, str(meal_date), meal_type),
+        )
     conn.commit()
     conn.close()
 
@@ -380,10 +596,41 @@ def get_user_rsvp(username, meal_date, meal_type):
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute(
-        "SELECT attending, served, served_at FROM student_rsvps WHERE username=? AND meal_date=? AND meal_type=?",
+        "SELECT attending, served, served_at, COALESCE(booking_type, 'Pre-Booked'), COALESCE(menu_name, 'Standard Veg (Rice, Dal, Curry)') FROM student_rsvps WHERE username=? AND meal_date=? AND meal_type=?",
         (username, str(meal_date), meal_type),
     )
     row = c.fetchone()
+    conn.close()
+    return row
+
+def get_user_rsvp_flexible(identifier, meal_date, meal_type):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    row = c.execute(
+        """
+        SELECT attending, served, served_at, COALESCE(booking_type, 'Pre-Booked'), COALESCE(menu_name, 'Standard Veg (Rice, Dal, Curry)')
+        FROM student_rsvps
+        WHERE username=? AND meal_date=? AND meal_type=?
+        """,
+        (identifier, str(meal_date), meal_type),
+    ).fetchone()
+    if row:
+        conn.close()
+        return row
+
+    mapped = c.execute(
+        "SELECT username FROM users WHERE phone=? OR username=? LIMIT 1",
+        (identifier, identifier),
+    ).fetchone()
+    if mapped:
+        row = c.execute(
+            """
+            SELECT attending, served, served_at, COALESCE(booking_type, 'Pre-Booked'), COALESCE(menu_name, 'Standard Veg (Rice, Dal, Curry)')
+            FROM student_rsvps
+            WHERE username=? AND meal_date=? AND meal_type=?
+            """,
+            (mapped[0], str(meal_date), meal_type),
+        ).fetchone()
     conn.close()
     return row
 
@@ -408,13 +655,16 @@ def get_planned_menu(meal_date, meal_type):
     conn.close()
     return row
 
-def get_student_name(username):
+def get_student_details(username):
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("SELECT full_name FROM users WHERE username=?", (username,))
+    c.execute(
+        "SELECT full_name, COALESCE(phone, username), COALESCE(dept, 'N/A') FROM users WHERE username=?",
+        (username,),
+    )
     row = c.fetchone()
     conn.close()
-    return row[0] if row else username
+    return row if row else (username, username, "N/A")
 
 def get_rsvp_count(meal_date, meal_type):
     conn = sqlite3.connect(DB_FILE)
@@ -427,15 +677,48 @@ def get_rsvp_count(meal_date, meal_type):
     conn.close()
     return count
 
+def get_session_attendance_stats(meal_date, meal_type):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    pre_booked = c.execute(
+        "SELECT COUNT(*) FROM student_rsvps WHERE meal_date=? AND meal_type=? AND booking_type='Pre-Booked' AND attending IN ('Yes', 'No-Show')",
+        (str(meal_date), meal_type),
+    ).fetchone()[0]
+    spot_count = c.execute(
+        "SELECT COUNT(*) FROM student_rsvps WHERE meal_date=? AND meal_type=? AND booking_type='Spot Registration'",
+        (str(meal_date), meal_type),
+    ).fetchone()[0]
+    served_count = c.execute(
+        "SELECT COUNT(*) FROM student_rsvps WHERE meal_date=? AND meal_type=? AND served=1",
+        (str(meal_date), meal_type),
+    ).fetchone()[0]
+    no_show_count = c.execute(
+        "SELECT COUNT(*) FROM student_rsvps WHERE meal_date=? AND meal_type=? AND attending='No-Show'",
+        (str(meal_date), meal_type),
+    ).fetchone()[0]
+    conn.close()
+    return pre_booked, spot_count, served_count, no_show_count
+
 def load_rsvp_list(meal_date, meal_type):
     conn = sqlite3.connect(DB_FILE)
     query = """
-        SELECT u.full_name AS Student_Name, r.username AS Username, r.attending AS Status,
-               CASE WHEN r.served=1 THEN 'Served' ELSE 'Pending' END AS Meal_Status
+        SELECT COALESCE(u.full_name, r.username) AS Student_Name,
+               COALESCE(NULLIF(u.phone, ''), r.username) AS Phone,
+               COALESCE(NULLIF(u.dept, ''), 'N/A') AS Dept,
+               r.username AS User_ID,
+               COALESCE(r.booking_type, 'Pre-Booked') AS Type,
+               COALESCE(r.menu_name, 'Standard Veg (Rice, Dal, Curry)') AS Menu,
+               r.attending AS RSVP_Status,
+               CASE
+                   WHEN r.attending='No-Show' THEN 'No-Show (Emergency)'
+                   WHEN r.served=1 THEN 'Served'
+                   ELSE 'Pending'
+               END AS Meal_Status,
+               COALESCE(r.attendance_note, '') AS Notes
         FROM student_rsvps r
         LEFT JOIN users u ON r.username = u.username
         WHERE r.meal_date = ? AND r.meal_type = ?
-        ORDER BY r.attending DESC, u.full_name ASC
+        ORDER BY r.booking_type DESC, r.attending DESC, Student_Name ASC
     """
     df = pd.read_sql_query(query, conn, params=(str(meal_date), meal_type))
     conn.close()
@@ -456,7 +739,19 @@ def save_feedback(username, meal_date, menu_name, rating, comment):
 
 def load_feedback():
     conn = sqlite3.connect(DB_FILE)
-    df = pd.read_sql_query("SELECT * FROM student_feedback ORDER BY id DESC", conn)
+    query = """
+        SELECT COALESCE(u.full_name, f.username) AS Student_Name,
+               COALESCE(NULLIF(u.dept, ''), 'N/A') AS Dept,
+               COALESCE(NULLIF(u.phone, ''), f.username) AS Phone,
+               f.meal_date AS Date,
+               f.menu_name AS Menu,
+               f.rating AS Rating,
+               f.comment AS Comment
+        FROM student_feedback f
+        LEFT JOIN users u ON f.username = u.username
+        ORDER BY f.id DESC
+    """
+    df = pd.read_sql_query(query, conn)
     conn.close()
     return df
 
@@ -487,10 +782,8 @@ def auto_fetch_ai_inputs(selected_date, meal_type, menu_name):
         prev_consumption = 0.0
         prev_wastage = 0.0
 
-    expected_students = live_rsvp
-
     return (
-        expected_students,
+        live_rsvp,
         live_rsvp,
         round(prev_consumption, 1),
         round(prev_wastage, 1),
@@ -500,7 +793,8 @@ def auto_fetch_ai_inputs(selected_date, meal_type, menu_name):
 
 def predict_food_ml(expected_students, meal_type, day_factor, menu_factor, previous_consumption):
     df = load_plans()
-    baseline_est = expected_students * menu_factor * day_factor * MEAL_MULTIPLIER[meal_type]
+    mult = MEAL_MULTIPLIER.get(meal_type, 1.0)
+    baseline_est = expected_students * menu_factor * day_factor * mult
     train_df = df.dropna(subset=["actual_consumed_kg"])
     if expected_students == 0:
         return 0.0, "Waiting for Student RSVPs"
@@ -517,7 +811,8 @@ init_db()
 
 # ---------------- QR SCAN VIEW ----------------
 def show_qr_pass_view(pass_token: str):
-    parts = pass_token.split("|")
+    decoded_token = urllib.parse.unquote(str(pass_token)).strip()
+    parts = decoded_token.split("|")
     if len(parts) != 4 or parts[0] != "PASS":
         st.error("Invalid QR Meal Pass.")
         if st.button("Go to App"):
@@ -526,32 +821,35 @@ def show_qr_pass_view(pass_token: str):
         return
 
     _, username, meal_date_str, meal_type = parts
-    student_name = get_student_name(username)
-    rsvp = get_user_rsvp(username, meal_date_str, meal_type)
+    student_name, student_phone, student_dept = get_student_details(username)
+    rsvp = get_user_rsvp_flexible(username, meal_date_str, meal_type)
     planned = get_planned_menu(meal_date_str, meal_type)
-    menu_name = planned[0] if planned else "Standard Veg (Rice, Dal, Curry)"
 
     st.markdown(
-        """
+        f"""
         <div class="main-header">
-            <h1>🎟️ Canteen Meal Pass Verification</h1>
-            <p>Scanned QR Meal Details</p>
+            <h1>🎟️ {APP_NAME} — Digital QR Meal Pass</h1>
+            <p>Scanned QR Meal Verification</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
     if not rsvp or rsvp[0] != "Yes":
-        st.error(f"No confirmed booking found for **{student_name}** ({meal_type} on {meal_date_str}).")
+        st.error(f"No confirmed booking found for **{student_name}** ({student_dept} | {student_phone}) — {meal_type} on {meal_date_str}.")
     else:
-        attending, served, served_at = rsvp
-        st.success(f"Confirmed Booking — **{student_name}**")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Meal Session", meal_type)
-        c2.metric("Date", meal_date_str)
-        c3.metric("Status", "Served" if served else "Valid Pass")
+        attending, served, served_at, booking_type, rsvp_menu = rsvp
+        menu_name = rsvp_menu or (planned[0] if planned else "Standard Veg (Rice, Dal, Curry)")
+        pass_label = "Spot Registration" if booking_type == "Spot Registration" else "Pre-Booking"
+        st.success(f"Confirmed **{pass_label}** — **{student_name}** ({student_dept} | {student_phone})")
 
-        st.info(f"**Planned Menu:** {menu_name}")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Pass Type", pass_label)
+        c2.metric("Meal Session", meal_type)
+        c3.metric("Date", meal_date_str)
+        c4.metric("Status", "Served" if served else "Valid Pass")
+
+        st.info(f"**Selected Menu:** {menu_name}")
         if served:
             st.warning(f"Already marked as served at {served_at}.")
         else:
@@ -574,20 +872,48 @@ def show_qr_pass_view(pass_token: str):
 if "user" not in st.session_state:
     st.session_state.user = None
 
-# ---------------- LOGIN & SIGN UP PAGE ----------------
+# ---------------- LOGIN & EXPLORER PAGE ----------------
 def show_login_page():
     st.markdown(
-        """
+        f"""
         <div class="main-header">
-            <h1>Smart Food Waste Management System</h1>
-            <p>Login or Sign Up as a Student or Admin / Kitchen Staff to continue</p>
+            <h1>🍽️ {APP_NAME}</h1>
+            <p>{APP_TAGLINE} • {len(MENU_PROFILES)} Menu Items</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    col_left, col_mid, col_right = st.columns([1, 1.4, 1])
-    with col_mid:
+    st.sidebar.title(f"🧭 {APP_NAME} Explorer")
+    st.sidebar.markdown(
+        f"""
+        **What you can do here:**
+        * **Students:** Sign up with Phone & Dept, pick from **{len(MENU_PROFILES)} menu items**, book meals, do **Spot Registration**, and get a **QR Digital Meal Pass**.
+        * **Kitchen Staff / Admin:** View **AI Food Quantity Predictions**, manage **Spot Registrations**, mark **No-Shows**, and track **Food Saved & CO₂ Impact**.
+        * **Live Analytics:** Compare planned vs actual consumption and export daily CSV reports.
+        """
+    )
+
+    col_info, col_auth = st.columns([1.25, 1])
+
+    with col_info:
+        st.markdown(
+            f"""
+            <div class="explorer-card">
+                <h3>✨ Explore Key Features</h3>
+                <ul>
+                    <li><b>100-Item Canteen Menu:</b> Breakfast, Lunch, Dinner, Snacks, Beverages & Desserts.</li>
+                    <li><b>One-Tap Meal Booking & Cancellation:</b> Students book meals with one click, cancel anytime, and update kitchen staff.</li>
+                    <li><b>Spot Registration (Walk-Ins):</b> Students can register walk-in meals directly in their portal, and admins can also log counter walk-ins.</li>
+                    <li><b>Digital QR Meal Pass:</b> Every confirmed booking generates a scannable QR pass showing <b>Pre-Booking</b> or <b>Spot Registration</b>.</li>
+                    <li><b>AI Prediction Engine:</b> Estimates prepared food weight (kg) using live RSVPs and history.</li>
+                </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with col_auth:
         auth_tab1, auth_tab2 = st.tabs(["🔐 Login", "🆕 Sign Up"])
 
         with auth_tab1:
@@ -599,316 +925,321 @@ def show_login_page():
             )
             role_key = "student" if role_choice == "Student" else "admin"
 
-            username = st.text_input("Username", key="login_user")
+            login_label = "Phone Number" if role_key == "student" else "Admin Username / Phone"
+            login_id = st.text_input(login_label, key="login_user")
             password = st.text_input("Password", type="password", key="login_pass")
 
             if st.button("Login", type="primary", use_container_width=True):
-                user = authenticate(username, password, role_key)
+                user = authenticate(login_id, password, role_key)
                 if user:
                     st.session_state.user = {
                         "username": user[0],
                         "full_name": user[1],
                         "role": user[2],
+                        "phone": user[3],
+                        "dept": user[4],
                     }
                     st.rerun()
                 else:
-                    st.error("Invalid username, password, or selected portal.")
+                    st.error("Invalid credentials or portal role.")
 
-            if role_choice == "Student":
-                st.caption("New student? Switch to the **Sign Up** tab to create your account.")
+            st.caption("Demo Student: `9876543210` / `student123` | Demo Admin: `admin` / `admin123`")
 
         with auth_tab2:
-            st.subheader("Create New Account")
-            reg_role = st.radio(
-                "Account Type",
-                ["Student", "Admin / Kitchen Staff"],
-                horizontal=True,
-                key="reg_role",
-            )
+            new_role_label = st.selectbox("Account Type", ["Student", "Admin / Kitchen Staff"], key="reg_role")
             new_name = st.text_input("Full Name", key="reg_name")
-            new_user = st.text_input("Choose Username", key="reg_user")
+            new_phone = st.text_input("Phone Number (10 digits)", key="reg_phone")
+            new_dept = st.selectbox("Department", DEPARTMENTS, key="reg_dept")
             new_pass = st.text_input("Choose Password", type="password", key="reg_pass")
 
             admin_code = ""
-            if reg_role == "Admin / Kitchen Staff":
-                admin_code = st.text_input(
-                    "Admin Secret Code",
-                    type="password",
-                    help="Required to verify authorized kitchen/admin staff.",
-                    key="reg_admin_code",
-                )
+            if new_role_label == "Admin / Kitchen Staff":
+                admin_code = st.text_input("Admin Secret Code", type="password", key="reg_admin_code")
 
-            if st.button("Register Account", use_container_width=True):
-                if not (new_name and new_user and len(new_pass) >= 4):
-                    st.warning("Fill all fields (password must be at least 4 characters).")
-                elif reg_role == "Admin / Kitchen Staff" and admin_code != ADMIN_SECRET_CODE:
-                    st.error("Invalid Admin Secret Code! Contact the canteen head.")
+            if st.button("Create Account", use_container_width=True):
+                if not new_name.strip() or not new_phone.strip() or not new_pass.strip():
+                    st.warning("Please fill in Full Name, Phone Number, and Password.")
+                elif not new_phone.strip().isdigit() or len(new_phone.strip()) < 10:
+                    st.warning("Please enter a valid 10-digit Phone Number.")
+                elif new_role_label == "Admin / Kitchen Staff" and admin_code != ADMIN_SECRET_CODE:
+                    st.error("Invalid Admin Secret Code.")
                 else:
-                    role_key = "admin" if reg_role == "Admin / Kitchen Staff" else "student"
-                    ok, msg = register_user(new_user, new_pass, new_name, role_key)
+                    role_key = "admin" if new_role_label == "Admin / Kitchen Staff" else "student"
+                    ok, msg = register_user(new_pass, new_name, new_phone, new_dept, role_key)
                     if ok:
                         st.success(msg)
                     else:
                         st.error(msg)
 
 # ---------------- STUDENT PORTAL ----------------
-def show_student_portal():
-    user = st.session_state.user
+def show_student_portal(user):
+    st.sidebar.success(f"Logged in as {user['full_name']} (Student)")
+    st.sidebar.caption(f"📱 {user.get('phone', user['username'])} | 🏛️ {user.get('dept', 'N/A')}")
+    if st.sidebar.button("Logout", use_container_width=True):
+        st.session_state.user = None
+        st.rerun()
+
     st.markdown(
         f"""
         <div class="main-header">
-            <h1>Student Meal Portal</h1>
-            <p>Welcome, {user['full_name']}! Confirm your meal attendance & help reduce food waste.</p>
+            <h1>🎓 {APP_NAME} — Student Meal Pass Portal</h1>
+            <p>Welcome, {user['full_name']} ({user.get('dept', 'N/A')} | {user.get('phone', user['username'])})</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.sidebar.success(f"Logged in as **{user['full_name']}** (Student)")
-    if st.sidebar.button("🚪 Logout", use_container_width=True):
-        st.session_state.user = None
-        st.rerun()
+    col1, col2 = st.columns([1.2, 1])
 
-    tab_rsvp, tab_fb, tab_impact = st.tabs(
-        ["✅ Confirm Meal Attendance", "⭐ Rate Menu & Feedback", "🌱 Campus Impact"]
-    )
+    with col1:
+        st.subheader("📅 Meal Booking & Cancellation")
+        r_date = st.date_input("Select Date", value=date.today(), key="rsvp_date")
+        r_meal = st.selectbox("Select Meal Session", ["Breakfast", "Lunch", "Dinner", "Snacks", "Beverages", "Desserts"], key="rsvp_meal")
 
-    with tab_rsvp:
-        st.subheader("Will you eat at the canteen/hostel?")
-        r_date = st.date_input("Select Date", date.today(), key="rsvp_date")
-        r_meal = st.selectbox("Select Meal", ["Breakfast", "Lunch", "Dinner"], key="rsvp_meal")
+        matching_menus = [k for k, v in MENU_PROFILES.items() if v["category"] == r_meal]
+        menu_choices = matching_menus if matching_menus else list(MENU_PROFILES.keys())
+        planned = get_planned_menu(r_date, r_meal)
+        default_menu = planned[0] if (planned and planned[0] in menu_choices) else menu_choices[0]
+        menu_name = st.selectbox("Select Menu Item", menu_choices, index=menu_choices.index(default_menu), key="student_menu_select")
 
-        now_time = datetime.now().time()
-        cutoff_passed = (r_date == date.today() and now_time > CUTOFF_TIMES[r_meal])
-        if cutoff_passed:
-            st.warning(
-                f"⏰ RSVP cutoff passed for today's **{r_meal}** ({CUTOFF_TIMES[r_meal].strftime('%I:%M %p')}). "
-                "Please select tomorrow or another meal."
-            )
-
-        existing_rsvp = get_user_rsvp(user["username"], r_date, r_meal)
-        existing_status = existing_rsvp[0] if existing_rsvp else None
-        default_idx = 1 if existing_status == "No" else 0
-        attending = st.radio("Your Attendance:", ["Yes", "No"], index=default_idx, horizontal=True)
-
-        if st.button("Submit Attendance RSVP", type="primary", disabled=cutoff_passed):
-            save_rsvp(user["username"], r_date, r_meal, attending)
-            if attending == "Yes":
-                st.success(f"Confirmed! We've counted you for **{r_meal}** on **{r_date}**.")
-            else:
-                st.info(
-                    f"Thanks for letting us know you'll skip **{r_meal}** on **{r_date}**—this helps prevent food waste!"
-                )
-            st.rerun()
-
-        current_rsvp = get_user_rsvp(user["username"], r_date, r_meal)
-        if current_rsvp and current_rsvp[0] == "Yes":
-            token_payload = f"PASS|{user['username']}|{r_date}|{r_meal}"
-            scan_url = f"{get_app_base_url()}/?pass=" + urllib.parse.quote(token_payload)
-            qr_url = "https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=" + urllib.parse.quote(scan_url)
-            planned = get_planned_menu(r_date, r_meal)
-            menu_label = planned[0] if planned else "Standard Veg (Rice, Dal, Curry)"
-
+        cutoff = CUTOFF_TIMES.get(r_meal, time(21, 0))
+        now_t = datetime.now().time()
+        past_cutoff = (r_date == date.today()) and (now_t > cutoff)
+        if past_cutoff:
             st.markdown(
-                f"""
-                <div class="token-card">
-                    <strong>🎟️ Digital Meal Pass (Verified)</strong><br>
-                    Student: <b>{user['full_name']}</b> | Meal: <b>{r_meal}</b> | Date: <b>{r_date}</b><br>
-                    Planned Menu: <b>{menu_label}</b><br>
-                    Scan URL: <code>{scan_url}</code>
-                </div>
-                """,
+                f'<div class="alert-box">Cutoff ({cutoff.strftime("%I:%M %p")}) has passed for today. You can use <b>Spot Registration</b> below or add a cancellation/emergency note.</div>',
                 unsafe_allow_html=True,
             )
-            try:
-                st.image(qr_url, caption="Scan QR with phone camera (mobile data or Wi-Fi) to view meal details")
-            except Exception:
-                st.caption("QR image unavailable offline — open the Scan URL above.")
 
-        live_count = get_rsvp_count(r_date, r_meal)
-        st.metric(f"Students Confirmed for {r_meal} ({r_date})", f"{live_count} student(s)")
+        existing = get_user_rsvp(user["username"], r_date, r_meal)
+        is_served = bool(existing and existing[1] == 1)
 
-    with tab_fb:
-        st.subheader("Share Your Food Feedback")
-        fb_date = st.date_input("Meal Date", date.today(), key="fb_date")
-        fb_menu = st.selectbox("Menu Item", list(MENU_PROFILES.keys()), key="fb_menu")
-        fb_rating = st.slider("Rate Taste & Quality", 1, 5, 4)
-        fb_comment = st.text_area("Suggestions (e.g., less salt, more curry, liked biryani)")
+        cancel_note = st.text_input(
+            "Cancellation / Emergency Note (optional)",
+            placeholder="e.g., Booked by mistake, emergency leave",
+            disabled=is_served,
+        )
 
-        if st.button("Submit Feedback", type="primary"):
-            save_feedback(user["username"], fb_date, fb_menu, fb_rating, fb_comment)
-            st.success("Thank you! Your feedback has been sent to the canteen admin.")
+        b1, b2 = st.columns(2)
+        with b1:
+            if st.button("Book Meal", type="primary", use_container_width=True, disabled=is_served):
+                save_rsvp(user["username"], r_date, r_meal, "Yes", booking_type="Pre-Booked", attendance_note="", menu_name=menu_name)
+                st.success(f"Meal booked for {r_meal} ({menu_name}) on {r_date}.")
+                st.rerun()
 
-    with tab_impact:
-        st.subheader("Our Hostel Sustainability Impact")
-        df_hist = load_plans()
-        if df_hist.empty:
-            st.info("Impact numbers will appear once kitchen plans are logged.")
-        else:
-            total_saved = round(
-                (df_hist["prev_wastage_kg"].fillna(0) - df_hist["actual_wastage_kg"].fillna(df_hist["final_prepared_kg"] * 0.05)).clip(lower=0).sum(),
-                1,
+        with b2:
+            can_cancel = bool(existing) and (not is_served) and (existing[0] != "No")
+            if st.button("Cancel Booking", use_container_width=True, disabled=not can_cancel):
+                reason = cancel_note.strip() or "Cancelled by student"
+                save_rsvp(user["username"], r_date, r_meal, "No", booking_type="Pre-Booked", attendance_note=reason, menu_name=menu_name)
+                st.info(f"Booking cancelled for {r_meal} on {r_date}.")
+                st.rerun()
+
+        st.divider()
+        st.markdown("#### ⚡ Spot Registration (Walk-In)")
+        spot_reason = st.text_input(
+            "Spot Reason (optional)",
+            placeholder="e.g., Walk-in / Missed cutoff",
+            key="student_spot_reason",
+            disabled=is_served,
+        )
+        if st.button("Register Spot Meal", use_container_width=True, disabled=is_served):
+            note = spot_reason.strip() or "Self Spot Registration"
+            save_rsvp(
+                user["username"],
+                r_date,
+                r_meal,
+                "Yes",
+                booking_type="Spot Registration",
+                attendance_note=note,
+                menu_name=menu_name,
             )
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Food Saved", f"{total_saved} kg")
-            c2.metric("CO₂ Prevented", f"{round(total_saved * 2.5, 1)} kg CO₂e")
-            c3.metric("Meals Saved", f"~{int(total_saved / 0.35)} meals")
+            st.success(f"Spot meal registered for {r_meal} ({menu_name}) on {r_date}. QR pass ready!")
+            st.rerun()
+
+        if existing:
+            status_txt, served, served_at, b_type, r_menu = existing
+            if status_txt == "No-Show":
+                st.warning("Marked as **No-Show (Emergency)** by kitchen staff.")
+            elif status_txt == "No":
+                st.info("Booking is **Cancelled**. You can click **Book Meal** or **Register Spot Meal** anytime.")
+            elif served:
+                st.success(f"Meal served at {served_at} (cannot cancel).")
+            else:
+                st.caption(f"Current status: **Booked ({b_type})** — {r_menu}")
+
+    with col2:
+        st.subheader("🎟️ Digital QR Meal Pass")
+        existing_now = get_user_rsvp(user["username"], r_date, r_meal)
+        if existing_now and existing_now[0] == "Yes":
+            raw_token = f"PASS|{user['username']}|{r_date}|{r_meal}"
+            scan_url = build_qr_url(raw_token)
+            pass_menu = existing_now[4] or menu_name
+            render_qr_pass_card(user, r_date, r_meal, pass_menu, scan_url, booking_type=existing_now[3])
+        else:
+            st.info("Click **Book Meal** or **Register Spot Meal** on the left to generate your QR Meal Pass.")
+
+    st.divider()
+    st.subheader("📖 Browse Full 100-Item Menu")
+    menu_df = pd.DataFrame(
+        [
+            {"Item": k, "Category": v["category"], "Est. Portion (kg/student)": v["per_student_kg"]}
+            for k, v in MENU_PROFILES.items()
+        ]
+    )
+    st.dataframe(menu_df, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("⭐ Rate Today's Meal")
+    fb_rating = st.slider("Rating (1 = Poor, 5 = Excellent)", 1, 5, 4)
+    fb_comment = st.text_input("Feedback / Suggestion", placeholder="Taste, portion size, temperature...")
+    if st.button("Submit Feedback"):
+        save_feedback(user["username"], r_date, menu_name, fb_rating, fb_comment.strip())
+        st.success("Thank you for your feedback!")
 
 # ---------------- ADMIN PORTAL ----------------
-def show_admin_portal():
-    user = st.session_state.user
+def show_admin_portal(user):
+    st.sidebar.success(f"Logged in as {user['full_name']} (Admin)")
+    if st.sidebar.button("Logout", use_container_width=True):
+        st.session_state.user = None
+        st.rerun()
+
+    st.sidebar.header("AI Meal Selection")
+    selected_date = st.sidebar.date_input("Meal Date", value=date.today())
+    meal_type = st.sidebar.selectbox("Meal Session", ["Breakfast", "Lunch", "Dinner", "Snacks", "Beverages", "Desserts"])
+    cat_menus = [k for k, v in MENU_PROFILES.items() if v["category"] == meal_type]
+    menu_choices = cat_menus if cat_menus else list(MENU_PROFILES.keys())
+    menu_name = st.sidebar.selectbox("Planned Menu", menu_choices)
+
+    (
+        live_rsvp,
+        expected_students,
+        prev_consumption,
+        prev_wastage,
+        day_label,
+        day_factor,
+    ) = auto_fetch_ai_inputs(selected_date, meal_type, menu_name)
+
+    st.sidebar.markdown("**AI Auto-Fetched Inputs:**")
+    st.sidebar.write(f"• Live RSVPs: **{live_rsvp}**")
+    st.sidebar.write(f"• Day Type: **{day_label}**")
+    st.sidebar.write(f"• Prev Avg Consumption: **{prev_consumption} kg**")
+    st.sidebar.write(f"• Prev Avg Wastage: **{prev_wastage} kg**")
+
     st.markdown(
         f"""
         <div class="main-header">
-            <h1>Smart Food Waste Management — Admin Suite</h1>
-            <p>Welcome, {user['full_name']} | Automated AI Prediction, Live Student Bookings & Analytics</p>
+            <h1>🍽️ {APP_NAME} — Admin Suite</h1>
+            <p>Welcome, {user['full_name']} | {len(MENU_PROFILES)} Menu Items • AI Prediction, Spot Registrations & Waste Impact</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.sidebar.success(f"Logged in as **{user['full_name']}** (Admin)")
-    if st.sidebar.button("🚪 Logout", use_container_width=True):
-        st.session_state.user = None
-        st.rerun()
-
-    st.sidebar.markdown("---")
-    st.sidebar.header("AI Meal Selection")
-    selected_date = st.sidebar.date_input("Meal Date", date.today())
-    meal_type = st.sidebar.selectbox("Meal Session", ["Lunch", "Dinner", "Breakfast"])
-    menu_type = st.sidebar.selectbox("Planned Menu", list(MENU_PROFILES.keys()))
-
-    (
-        expected_students,
-        live_rsvp,
-        previous_consumption,
-        previous_wastage,
-        weather_event,
-        day_factor,
-    ) = auto_fetch_ai_inputs(selected_date, meal_type, menu_type)
-
-    st.sidebar.info(
-        f"**AI Auto-Fetched Inputs:**\n"
-        f"- Live RSVPs: **{live_rsvp}**\n"
-        f"- Day Type: **{weather_event}**\n"
-        f"- Past Avg Consumption: **{previous_consumption} kg**\n"
-        f"- Past Avg Wastage: **{previous_wastage} kg**"
-    )
-
-    profile = MENU_PROFILES[menu_type]
-    predicted_food_kg, model_status = predict_food_ml(
-        expected_students, meal_type, day_factor, profile["per_student_kg"], previous_consumption
-    )
-    target_wastage_kg = round(predicted_food_kg * 0.05, 2)
-    estimated_savings_kg = round(max(previous_wastage - target_wastage_kg, 0.0), 1)
-    estimated_cost_saved = int(estimated_savings_kg * 120)
-    co2_prevented_kg = round(estimated_savings_kg * 2.5, 1)
-    meals_saved = int(estimated_savings_kg / 0.35) if estimated_savings_kg > 0 else 0
-
-    tab1, tab_bookings, tab2, tab3, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
         [
-            "📊 Live AI Prediction",
-            "🧑‍🎓 Student Bookings",
+            "🤖 Live AI Prediction",
+            "👥 Bookings, Spot Reg & No-Shows",
             "📝 Log Actual Usage",
-            "📈 Waste & Impact Analytics",
+            "📊 Waste & Impact Analytics",
             "💬 Student Feedback",
-            "🗂️ Saved Records & Export",
+            "📁 Saved Records & Export",
+            "🍽️ 100-Item Menu",
         ]
     )
 
+    # ---- TAB 1: LIVE AI PREDICTION ----
     with tab1:
-        st.caption(f"Prediction Engine: **{model_status}**")
+        menu_factor = MENU_PROFILES[menu_name]["per_student_kg"]
+        ai_kg, model_label = predict_food_ml(
+            expected_students, meal_type, day_factor, menu_factor, prev_consumption
+        )
+
+        pre_b, spot_b, served_b, noshow_b = get_session_attendance_stats(selected_date, meal_type)
+
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("AI Expected Students", f"{expected_students}", delta=f"{live_rsvp} RSVP'd")
-        c2.metric("AI Predicted Food", f"{predicted_food_kg} kg")
-        c3.metric("Target Wastage Limit", f"< {target_wastage_kg} kg", delta=f"-{estimated_savings_kg} kg vs prev")
-        c4.metric("Est. Daily Savings", f"₹ {estimated_cost_saved:,}")
+        c1.metric("Pre-Booked (Yes)", pre_b)
+        c2.metric("Spot Walk-Ins", spot_b)
+        c3.metric("Emergency No-Shows", noshow_b)
+        c4.metric("AI Predicted Qty", f"{ai_kg} kg", delta=model_label)
 
-        s1, s2, s3 = st.columns(3)
-        s1.metric("CO₂ Emissions Prevented", f"{co2_prevented_kg} kg CO₂e")
-        s2.metric("Equivalent Meals Saved", f"~{meals_saved} meals")
-        s3.metric("Menu Popularity Score", f"{profile['popularity']} / 5.0 ⭐")
+        final_kg = st.number_input(
+            "Final Prepared Quantity (kg)",
+            min_value=0.0,
+            value=float(ai_kg),
+            step=0.5,
+        )
+        notes = st.text_input("Kitchen Notes", placeholder="e.g., Extra buffer for exam week")
 
-        st.markdown("---")
-        left_col, right_col = st.columns([1.25, 1])
+        if st.button("Save Meal Plan", type="primary"):
+            save_plan(
+                selected_date,
+                meal_type,
+                menu_name,
+                expected_students,
+                ai_kg,
+                final_kg,
+                prev_wastage,
+                notes.strip(),
+            )
+            st.success(f"Saved meal plan for **{meal_type}** on **{selected_date}** ({final_kg} kg).")
 
-        with left_col:
-            st.subheader("Recommended Preparation Breakdown")
-            breakdown_rows = [
-                {
-                    "Food Item": item,
-                    "Share (%)": f"{int(ratio * 100)}%",
-                    "Recommended Qty (kg)": round(predicted_food_kg * ratio, 2),
-                }
-                for item, ratio in profile["split"].items()
-            ]
-            st.dataframe(pd.DataFrame(breakdown_rows), use_container_width=True, hide_index=True)
+        st.subheader("Estimated Portion Breakdown")
+        split_data = [
+            {"Component": k, "Estimated Qty (kg)": round(final_kg * v, 2)}
+            for k, v in MENU_PROFILES[menu_name]["split"].items()
+        ]
+        st.dataframe(pd.DataFrame(split_data), use_container_width=True, hide_index=True)
 
-            st.subheader("Raw Grocery / Ingredient Estimate")
-            raw_rows = [
-                {"Ingredient": item, "Est. Raw Qty (kg/L)": round(predicted_food_kg * ratio, 2)}
-                for item, ratio in RAW_RATIOS[menu_type].items()
-            ]
-            st.dataframe(pd.DataFrame(raw_rows), use_container_width=True, hide_index=True)
-
-            st.subheader("Kitchen Staff Review & Final Approval")
-            if predicted_food_kg > 0:
-                adjusted_food = st.slider(
-                    "Adjust final quantity to prepare (kg):",
-                    min_value=max(0.1, round(predicted_food_kg * 0.5, 1)),
-                    max_value=max(1.0, round(predicted_food_kg * 1.5, 1)),
-                    value=float(predicted_food_kg),
-                    step=0.1,
-                )
-            else:
-                adjusted_food = 0.0
-                st.info("No students have booked for this meal yet.")
-
-            staff_notes = st.text_input("Optional Kitchen Notes:")
-
-            if st.button(
-                "✅ Confirm & Save Meal Plan to Database",
-                type="primary",
-                use_container_width=True,
-                disabled=(predicted_food_kg == 0),
-            ):
-                save_plan(
-                    selected_date,
-                    meal_type,
-                    menu_type,
-                    expected_students,
-                    predicted_food_kg,
-                    adjusted_food,
-                    previous_wastage,
-                    staff_notes,
-                )
-                st.success("Meal plan saved to database!")
-                st.rerun()
-
-        with right_col:
-            st.subheader("Smart Alerts")
-            if expected_students == 0:
-                st.markdown(
-                    '<div class="alert-box">No student RSVPs recorded yet for this session.</div>',
-                    unsafe_allow_html=True,
-                )
-            elif previous_wastage > target_wastage_kg * 1.5:
-                st.markdown(
-                    f'<div class="alert-box">Historical wastage ({previous_wastage} kg) is above target ({target_wastage_kg} kg). Consider tightening buffer.</div>',
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.success("Preparation buffer looks aligned with live RSVPs.")
-
-    with tab_bookings:
-        st.subheader(f"Student RSVPs — {meal_type} ({selected_date})")
+    # ---- TAB 2: BOOKINGS, SPOT REG & NO-SHOWS ----
+    with tab2:
+        st.subheader(f"Bookings & Attendance — {meal_type} ({selected_date})")
         rsvp_df = load_rsvp_list(selected_date, meal_type)
         if rsvp_df.empty:
-            st.info("No RSVPs submitted for this date and meal yet.")
+            st.info("No RSVPs or spot registrations recorded for this date and meal yet.")
         else:
-            st.dataframe(rsvp_df, use_container_width=True, hide_index=True)
+            display_df = rsvp_df.drop(columns=["User_ID"])
+            st.dataframe(display_df, use_container_width=True, hide_index=True)
 
-    with tab2:
+        col_spot, col_noshow = st.columns(2)
+
+        with col_spot:
+            st.markdown("### ➕ Counter Spot Registration (Walk-In Student)")
+            with st.form("spot_reg_form"):
+                spot_name = st.text_input("Student Full Name", placeholder="e.g., Karthik Reddy")
+                spot_phone = st.text_input("Phone Number", placeholder="e.g., 9876500001")
+                spot_dept = st.selectbox("Department", DEPARTMENTS, key="spot_dept")
+                spot_menu = st.selectbox("Menu Item", list(MENU_PROFILES.keys()), index=list(MENU_PROFILES.keys()).index(menu_name), key="spot_menu")
+                spot_note = st.text_input("Note", value="Walk-in Spot Entry")
+                submitted_spot = st.form_submit_button("Add Spot Meal", type="primary")
+                if submitted_spot:
+                    if spot_name.strip() and spot_phone.strip():
+                        add_spot_registration(spot_name, spot_phone, spot_dept, selected_date, meal_type, spot_note.strip(), menu_name=spot_menu)
+                        st.success(f"Spot meal registered for **{spot_name}** ({spot_dept}).")
+                        st.rerun()
+                    else:
+                        st.warning("Enter both Student Full Name and Phone Number.")
+
+        with col_noshow:
+            st.markdown("### 🚨 Update Attendance / Emergency No-Show")
+            if rsvp_df.empty:
+                st.caption("No students in list to update.")
+            else:
+                label_map = {
+                    f"{row['Student_Name']} ({row['Dept']} | {row['Phone']})": row["User_ID"]
+                    for _, row in rsvp_df.iterrows()
+                }
+                target_label = st.selectbox("Select Student", list(label_map.keys()))
+                target_user = label_map[target_label]
+                new_status = st.selectbox("New Status", ["Served", "No-Show (Emergency)", "Pending"])
+                status_note = st.text_input("Reason / Remark", placeholder="e.g., Medical emergency")
+                if st.button("Update Student Status"):
+                    update_rsvp_status_admin(target_user, selected_date, meal_type, new_status, status_note.strip())
+                    st.success(f"Updated **{target_label}** to **{new_status}**.")
+                    st.rerun()
+
+    # ---- TAB 3: LOG ACTUAL USAGE ----
+    with tab3:
         st.subheader("Log Actual Consumption & Leftover Wastage")
         df_plans = load_plans()
         if df_plans.empty:
@@ -922,18 +1253,27 @@ def show_admin_portal():
             plan_id = options[selected_label]
             plan_row = df_plans[df_plans["id"] == plan_id].iloc[0]
 
+            prepared_kg = float(plan_row["final_prepared_kg"] or 0.0)
+            prev_waste_kg = float(plan_row["prev_wastage_kg"] or 0.0)
+
+            st.caption(f"Prepared Quantity: **{prepared_kg} kg** | Previous Avg Wastage: **{prev_waste_kg} kg**")
+
             actual_consumed = st.number_input(
                 "Actual Consumed (kg)",
                 min_value=0.0,
-                value=float(plan_row["actual_consumed_kg"] or 0.0),
+                max_value=max(prepared_kg, 100.0),
+                value=float(plan_row["actual_consumed_kg"] or prepared_kg),
                 step=0.5,
             )
+
+            auto_waste = round(max(prepared_kg - actual_consumed, 0.0), 2)
             actual_wastage = st.number_input(
                 "Actual Wastage (kg)",
                 min_value=0.0,
-                value=float(plan_row["actual_wastage_kg"] or 0.0),
+                value=float(plan_row["actual_wastage_kg"] if pd.notna(plan_row["actual_wastage_kg"]) else auto_waste),
                 step=0.5,
             )
+
             reason_default_idx = (
                 WASTE_REASONS.index(plan_row["waste_reason"])
                 if plan_row["waste_reason"] in WASTE_REASONS
@@ -941,48 +1281,100 @@ def show_admin_portal():
             )
             waste_reason = st.selectbox("Primary Reason", WASTE_REASONS, index=reason_default_idx)
 
+            waste_pct = round((actual_wastage / prepared_kg) * 100, 1) if prepared_kg > 0 else 0.0
+            saved_vs_prev = round(prev_waste_kg - actual_wastage, 2)
+
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Actual Waste", f"{actual_wastage} kg", delta=f"{waste_pct}% of prepared", delta_color="inverse")
+            m2.metric("Saved vs Prev Avg", f"{max(saved_vs_prev, 0.0)} kg", delta=f"{saved_vs_prev:+.1f} kg")
+            m3.metric("Est. Cost Impact", f"₹ {int(max(saved_vs_prev, 0.0) * 120):,} saved")
+
             if st.button("Update Actuals", type="primary"):
                 update_actuals(plan_id, actual_consumed, actual_wastage, waste_reason)
-                st.success("Actual usage updated!")
+                st.session_state["last_waste_summary"] = {
+                    "label": selected_label,
+                    "prepared": prepared_kg,
+                    "consumed": actual_consumed,
+                    "waste": actual_wastage,
+                    "waste_pct": waste_pct,
+                    "saved": saved_vs_prev,
+                }
                 st.rerun()
 
-    with tab3:
-        st.subheader("Waste & Impact Analytics")
-        df_plans = load_plans()
-        if df_plans.empty:
+            if "last_waste_summary" in st.session_state:
+                s = st.session_state["last_waste_summary"]
+                if s["saved"] >= 0:
+                    st.success(
+                        f"**Updated:** {s['label']} — Waste: **{s['waste']} kg ({s['waste_pct']}%)** | "
+                        f"Saved vs Previous: **{s['saved']} kg** (≈ ₹ {int(s['saved'] * 120):,})"
+                    )
+                else:
+                    st.warning(
+                        f"**Updated:** {s['label']} — Waste: **{s['waste']} kg ({s['waste_pct']}%)** | "
+                        f"Excess Waste vs Previous: **{abs(s['saved'])} kg**"
+                    )
+
+    # ---- TAB 4: WASTE & IMPACT ANALYTICS ----
+    with tab4:
+        df_hist = load_plans()
+        if df_hist.empty:
             st.info("No analytics data yet.")
         else:
-            chart_df = df_plans.sort_values("id")[["meal_date", "ai_predicted_kg", "final_prepared_kg", "actual_wastage_kg"]].set_index("meal_date")
+            df_chart = df_hist.sort_values("meal_date").copy()
+            total_prepared = df_chart["final_prepared_kg"].fillna(0).sum()
+            total_waste = df_chart["actual_wastage_kg"].fillna(0).sum()
+            total_saved = compute_total_food_saved(df_chart)
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Total Prepared", f"{round(total_prepared, 1)} kg")
+            k2.metric("Total Recorded Waste", f"{round(total_waste, 1)} kg")
+            k3.metric("Total Food Saved", f"{total_saved} kg")
+            k4.metric("CO₂ Prevented", f"{round(total_saved * 2.5, 1)} kg CO₂e")
+
+            st.subheader("Prepared vs Actual Wastage Trend")
+            chart_df = df_chart.set_index("meal_date")[["final_prepared_kg", "actual_wastage_kg"]]
             st.line_chart(chart_df)
 
-    with tab4:
-        st.subheader("Student Feedback")
-        df_fb = load_feedback()
-        if df_fb.empty:
-            st.info("No feedback submitted yet.")
-        else:
-            st.dataframe(df_fb, use_container_width=True, hide_index=True)
-
+    # ---- TAB 5: STUDENT FEEDBACK ----
     with tab5:
-        st.subheader("Saved Meal Plans & CSV Export")
-        df_plans = load_plans()
-        st.dataframe(df_plans, use_container_width=True, hide_index=True)
-        if not df_plans.empty:
-            csv_data = df_plans.to_csv(index=False).encode("utf-8")
+        fb_df = load_feedback()
+        if fb_df.empty:
+            st.info("No student feedback yet.")
+        else:
+            st.metric("Average Rating", f"{fb_df['Rating'].mean():.1f} / 5.0")
+            st.dataframe(fb_df, use_container_width=True, hide_index=True)
+
+    # ---- TAB 6: SAVED RECORDS & EXPORT ----
+    with tab6:
+        df_hist = load_plans()
+        st.dataframe(df_hist, use_container_width=True, hide_index=True)
+        if not df_hist.empty:
+            csv = df_hist.to_csv(index=False).encode("utf-8")
             st.download_button(
                 "Download Meal Plans CSV",
-                data=csv_data,
-                file_name=f"meal_plans_{date.today()}.csv",
+                data=csv,
+                file_name=f"canteeniq_meal_plans_{date.today()}.csv",
                 mime="text/csv",
             )
 
-# ---------------- MAIN ENTRY ----------------
-pass_param = st.query_params.get("pass")
-if pass_param:
-    show_qr_pass_view(pass_param)
+    # ---- TAB 7: 100-ITEM MENU ----
+    with tab7:
+        st.subheader(f"Canteen Menu Catalog ({len(MENU_PROFILES)} Items)")
+        cat_filter = st.selectbox("Filter by Category", ["All", "Breakfast", "Lunch", "Dinner", "Snacks", "Beverages", "Desserts"])
+        rows = [
+            {"#": i + 1, "Item": k, "Category": v["category"], "Est. Portion (kg/student)": v["per_student_kg"]}
+            for i, (k, v) in enumerate(MENU_PROFILES.items())
+            if cat_filter == "All" or v["category"] == cat_filter
+        ]
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+# ---------------- ROUTER ----------------
+query_pass = st.query_params.get("pass")
+if query_pass:
+    show_qr_pass_view(query_pass)
 elif st.session_state.user is None:
     show_login_page()
-elif st.session_state.user["role"] == "admin":
-    show_admin_portal()
+elif st.session_state.user["role"] == "student":
+    show_student_portal(st.session_state.user)
 else:
-    show_student_portal()
+    show_admin_portal(st.session_state.user)
